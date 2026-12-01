@@ -1,0 +1,186 @@
+{% extends 'base.html' %}
+{% block title %}数据版本管理{% endblock %}
+{% block content %}
+{% set fields = selected if selected is mapping else {} %}
+{% set edit_url = url_for('dataset', dataset_id=dataset_id) %}
+{% set labels = {'candidates':'考生与志愿','plans':'招生计划','junior_schools':'初中','senior_schools':'高中','autonomous_ranks':'自主资格与排名'} %}
+{% macro text_field(name, label, default='', maxlength=100, required=true) %}
+<label>{{ label }}<input name="{{ name }}" value="{{ form.get(name, default) }}" maxlength="{{ maxlength }}"{% if required %} required{% endif %}></label>
+{% endmacro %}
+{% macro number_field(name, label, default='', min_value=0, required=true) %}
+<label>{{ label }}<input name="{{ name }}" type="number" min="{{ min_value }}" max="{{ max_integer }}" step="1" value="{{ form.get(name, default) }}"{% if required %} required{% endif %}></label>
+{% endmacro %}
+<div class="page-head">
+  <div><h1>数据版本管理</h1><p class="mono muted">{{ dataset_id }}</p></div>
+  <a class="button secondary" href="{{ url_for('dataset_export', dataset_id=dataset_id) }}">导出完整输入</a>
+</div>
+<p class="notice">保存或删除会创建新数据版本，已有运行继续使用原版本。</p>
+<nav class="tabs" aria-label="数据类别">
+  {% for tab, label in labels.items() %}
+  <a{% if tab == kind %} class="active" aria-current="page"{% endif %} href="{{ url_for('dataset', dataset_id=dataset_id, kind=tab) }}">{{ label }}</a>
+  {% endfor %}
+</nav>
+<div class="grid-two">
+  <section class="panel">
+    <div class="section-head">
+      <h2>查看记录</h2>
+      {% if selected is not none %}<a href="{{ url_for('dataset', dataset_id=dataset_id, kind=kind) }}">返回新增</a>{% endif %}
+    </div>
+    <form method="get" class="inline">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <label>编号筛选<input name="q" value="{{ request.args.get('q', '') }}" placeholder="输入完整或部分编号"></label>
+      <button class="secondary">筛选</button>
+    </form>
+    <p class="muted">共 {{ total }} 条，每页 30 条</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th scope="col">编号</th><th scope="col">内容</th></tr></thead>
+      <tbody>
+        {% for code, value in rows %}
+        <tr>
+          <td><a href="{{ url_for('dataset', dataset_id=dataset_id, kind=kind, key=code) }}">{{ code }}</a></td>
+          <td class="truncate">
+            {% if kind == 'candidates' %}{{ value.name }} · {{ value.junior }} · {{ value.score }} 分
+            {% elif kind == 'plans' %}{{ value.seats }} 个名额{% if 'cutoff' in value %} · 控制线 {{ value.cutoff }}{% endif %}
+            {% elif kind == 'senior_schools' %}{{ value.name }} · 第 {{ value.general_batch }} 批统招
+            {% elif kind == 'autonomous_ranks' %}{{ value|length }} 名合格考生
+            {% else %}{{ value }}{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="2" class="empty">没有符合条件的记录</td></tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    <div class="pagination">
+      {% if page > 1 %}<a href="{{ url_for('dataset', dataset_id=dataset_id, kind=kind, q=request.args.get('q', ''), page=page-1) }}">上一页</a>{% endif %}
+      <span>第 {{ page }} 页</span>
+      {% if page * 30 < total %}<a href="{{ url_for('dataset', dataset_id=dataset_id, kind=kind, q=request.args.get('q', ''), page=page+1) }}">下一页</a>{% endif %}
+    </div>
+  </section>
+  <section class="panel">
+    <h2>{% if kind == 'autonomous_ranks' %}登记或修改资格{% elif selected is not none %}编辑{{ labels[kind] }}{% else %}新增{{ labels[kind] }}{% endif %}</h2>
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    <form id="data-editor" method="post" action="{{ edit_url }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      {% if selected is not none %}
+      <input type="hidden" name="key" value="{{ key }}">
+      <input type="hidden" name="original_key" value="{{ key }}">
+      <p><strong>{{ key }}</strong>{% if kind == 'autonomous_ranks' %} · {{ data.senior_schools[key].name }}{% endif %}</p>
+      {% elif kind in ['candidates','junior_schools','senior_schools'] %}
+      <label>{{ '考生编号' if kind == 'candidates' else '学校编号' }}<input name="key" value="{{ key }}" maxlength="24" pattern="[A-Za-z0-9_]+" required></label>
+      <p class="muted">编号可用字母、数字和下划线，最长 24 位。</p>
+      {% endif %}
+
+      {% if kind == 'candidates' %}
+      <input type="hidden" name="editor" value="candidate">
+      <div class="form-grid">
+        {{ text_field('name', '虚构姓名', fields.get('name', '')) }}
+        <label>生源初中<select name="junior" required>
+          {% set junior = form.get('junior', fields.get('junior', '')) %}
+          <option value="">请选择</option>
+          {% for code, name in data.junior_schools.items() %}
+          <option value="{{ code }}"{% if code == junior %} selected{% endif %}>{{ code }} · {{ name }}</option>
+          {% endfor %}
+        </select></label>
+        {{ number_field('score', '总分', fields.get('score', 600)) }}
+        {{ number_field('tie', '同分序号', fields.get('tie', 1), min_value=1) }}
+      </div>
+      {{ text_field('choice', '第一批志愿', fields.get('choice', ''), 24, false) }}
+      <p class="muted">第二至四批按志愿顺序输入高中编号，用空格分隔。第二批最多 3 个，第三、四批各最多 6 个。</p>
+      {{ text_field('second_choices', '第二批志愿', fields.get('second_choices', [])|join(' '), 74, false) }}
+      {{ text_field('third_choices', '第三批志愿', fields.get('choices', {}).get(3, [])|join(' '), 149, false) }}
+      {{ text_field('fourth_choices', '第四批志愿', fields.get('choices', {}).get(4, [])|join(' '), 149, false) }}
+      {% elif kind in ['junior_schools', 'senior_schools'] %}
+      <input type="hidden" name="editor" value="school">
+      {{ text_field('name', '学校名称', selected if kind == 'junior_schools' and selected else fields.get('name', '')) }}
+      {% if kind == 'senior_schools' %}
+      {% set batch = form.get('general_batch', fields.get('general_batch', 3))|int %}
+      <label>统招接收批次<select name="general_batch" required>
+        <option value="3"{% if batch == 3 %} selected{% endif %}>第三批</option>
+        <option value="4"{% if batch == 4 %} selected{% endif %}>第四批</option>
+      </select></label>
+      {% if selected is none %}
+      {{ number_field('seats', '统招初始名额', 0) }}
+      <p class="muted">保存时同时建立该校的统招计划。可在「招生计划」编辑名额与控制线。</p>
+      {% else %}
+      <p class="muted">更改统招批次会移动本校统招计划，已有志愿或其他计划不兼容时会提示。</p>
+      {% endif %}
+      {% endif %}
+      {% elif kind == 'plans' %}
+      <input type="hidden" name="editor" value="plan">
+      {% if selected is none %}
+      <p class="muted">新增自主招生或名额分配计划。第三、四批统招计划在新增高中时建立。</p>
+      <div class="form-grid">
+        <label>计划批次<select name="batch" data-plan-batch required>
+          <option value="1"{% if form.get('batch', '1') == '1' %} selected{% endif %}>第一批 · 自主招生</option>
+          <option value="2"{% if form.get('batch') == '2' %} selected{% endif %}>第二批 · 名额分配</option>
+        </select></label>
+        <label>高中<select name="school" required>
+          <option value="">请选择第三批高中</option>
+          {% for code, school in data.senior_schools.items() if school.general_batch == 3 %}
+          <option value="{{ code }}"{% if code == form.get('school') %} selected{% endif %}>{{ code }} · {{ school.name }}</option>
+          {% endfor %}
+        </select></label>
+      </div>
+      <label>指标所属初中（第二批必选）<select name="junior" data-plan-junior>
+        <option value="">请选择</option>
+        {% for code, name in data.junior_schools.items() %}
+        <option value="{{ code }}"{% if code == form.get('junior') %} selected{% endif %}>{{ code }} · {{ name }}</option>
+        {% endfor %}
+      </select></label>
+      {% endif %}
+      {% set cutoff_required = selected is none or key[:2] in ['1-', '2-'] %}
+      <div class="form-grid">
+        {{ number_field('seats', '初始名额', fields.get('seats', 1)) }}
+        {{ number_field('cutoff', '计划控制线', fields.get('cutoff', ''), required=cutoff_required) }}
+      </div>
+      <p class="muted">{% if cutoff_required %}填写此计划的投档门槛。创建运行时，该门槛须达到所选全市控制线。{% else %}留空时使用该次运行的全市控制线。{% endif %}</p>
+      {% else %}
+      <input type="hidden" name="editor" value="rank">
+      {% if selected is none %}
+      <label>高中<select name="key" required>
+        <option value="">请选择有第一批计划的高中</option>
+        {% for code, school in data.senior_schools.items() if '1-' ~ code in data.plans %}
+        <option value="{{ code }}"{% if code == key %} selected{% endif %}>{{ code }} · {{ school.name }}</option>
+        {% endfor %}
+      </select></label>
+      {% endif %}
+      <div class="form-grid">
+        {{ text_field('candidate_id', '考生编号', maxlength=24) }}
+        {{ number_field('rank', '校内考核排名', '', min_value=1) }}
+      </div>
+      <p class="muted">仅登记合格者。修改排名时填同一考生编号，排名在该校内须唯一。</p>
+      {% endif %}
+
+      {{ text_field('label', '新版本名称', labels[kind] ~ '更新', 200) }}
+      <div class="actions">
+        <button name="operation" value="save">校验并保存新版本</button>
+        {% if selected is not none and kind != 'autonomous_ranks' %}
+        <button class="danger" name="operation" value="delete" formnovalidate>删除并创建新版本</button>
+        {% endif %}
+      </div>
+    </form>
+    {% if kind == 'autonomous_ranks' and selected is not none %}
+    <h3>已登记资格（{{ rank_total }} 人）</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th scope="col">考生编号</th><th scope="col">排名</th><th scope="col">操作</th></tr></thead>
+      <tbody>
+        {% for cid, rank in ranks %}
+        <tr><td>{{ cid }}</td><td>{{ rank }}</td><td>
+          <button class="danger" name="remove_rank" value="{{ cid }}" form="data-editor" formnovalidate aria-label="取消 {{ cid }} 的资格">取消资格</button>
+        </td></tr>
+        {% else %}<tr><td colspan="3" class="empty">该校还未登记资格</td></tr>{% endfor %}
+      </tbody>
+    </table></div>
+    {% if rank_total > 30 %}
+    <div class="pagination">
+      {% if rank_page > 1 %}<a href="{{ url_for('dataset', dataset_id=dataset_id, kind=kind, key=key, rank_page=rank_page-1) }}">上一页</a>{% endif %}
+      <span>第 {{ rank_page }} 页</span>
+      {% if rank_page * 30 < rank_total %}<a href="{{ url_for('dataset', dataset_id=dataset_id, kind=kind, key=key, rank_page=rank_page+1) }}">下一页</a>{% endif %}
+    </div>
+    {% endif %}
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
